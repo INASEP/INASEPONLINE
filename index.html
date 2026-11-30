@@ -512,6 +512,9 @@ iframe.video-frame { width:100%; height:100%; min-height:500px; border:none; }
 .lp-row .lp-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .lp-row .lp-tags { font-size:11px; color:var(--text-mid); white-space:nowrap; }
 .lp-row .lp-b { font-size:11px; padding:1px 6px; border:1px solid var(--border,#d9dfd9); background:#fff; border-radius:5px; cursor:pointer; }
+.lp-solic { background:#fff8e1; border:1px solid #f0d27a; border-left:4px solid #e0a800; border-radius:8px; padding:8px 10px; margin-bottom:8px; font-size:12.5px; line-height:1.4; }
+.lp-solic .lp-acciones { margin:6px 0 0; }
+.fisc-gate { text-align:center; color:#fff; padding:24px; max-width:420px; } .fisc-gate .ic { font-size:44px; margin-bottom:8px; } .fisc-gate p { font-size:14px; line-height:1.5; margin:0 0 14px; opacity:.9; } .fisc-gate button { font-size:15px; padding:12px 22px; border-radius:10px; border:none; background:var(--gold,#EBC700); color:#182E1C; font-weight:700; cursor:pointer; }
 .lp-dot { font-size:9px; } .lp-on { color:#1e9e4f; } .lp-off { color:#b8bdb8; } .lp-warn { color:#d98a00; }
 .llamado-ov { position:fixed; inset:0; background:rgba(19,42,22,.88); z-index:10000; display:flex; align-items:center; justify-content:center; padding:20px; }
 .llamado-ov .box { background:#fff; border-radius:18px; max-width:440px; width:100%; padding:28px 24px; text-align:center; border-top:6px solid var(--gold,#F2D01A); }
@@ -707,6 +710,7 @@ const secondaryAuth = secondaryApp.auth();
 ════════════════════════════════════════════════ */
 let currentUser = null;
 let currentRole = null;
+let _fiscAcc = null;   // acceso del fiscalizador: { cursos:[], desde:'YYYY-MM-DD', hasta:'YYYY-MM-DD' } (vacío = todos los cursos / sin fechas)
 let _teacherClassTimer  = null;
 let _teacherRTListener  = null;
 let _attendanceListener = null;
@@ -730,6 +734,7 @@ auth.onAuthStateChanged(async (user) => {
       const _bloq = await _bloqueoLogin(_d);
       if (_bloq) { await auth.signOut(); showAuth(); showAuthAlert(_bloq); return; }
       currentRole = _d.role || 'student';
+      _fiscAcc = currentRole === 'fiscalizador' ? (_d.fiscAcceso || null) : null;
     } catch(e) { currentRole = 'student'; }
     showDashboard();
   } else {
@@ -743,6 +748,12 @@ async function _bloqueoLogin(d) {
   try {
     if (d.role === 'admin') return '';
     if (d.suspendido === true) return 'Tu cuenta está suspendida. Contacta a INASEP.';
+    if (d.role === 'fiscalizador') {
+      const a = d.fiscAcceso || {}, hoy = todayStr();
+      if (a.desde && hoy < a.desde) return 'Tu acceso de fiscalización comienza el ' + a.desde.split('-').reverse().join('-') + '.';
+      if (a.hasta && hoy > a.hasta) return 'Tu acceso de fiscalización venció el ' + a.hasta.split('-').reverse().join('-') + '. Contacta a INASEP.';
+      return '';
+    }
     if ((d.role || 'student') !== 'student') return '';
     const mat = Array.isArray(d.cursos) ? d.cursos : [], ret = Array.isArray(d.cursosRetirados) ? d.cursosRetirados : [];
     if (!mat.length) return ret.length ? 'Fuiste retirado del curso. Contacta a INASEP si necesitas más información.' : '';
@@ -877,7 +888,9 @@ async function montarVideoJitsi(hostId, classId, opts = {}) {
     const esDocente = !!j.moderator, obs = !!j.observador;
     const cfg = { prejoinConfig: { enabled: false }, disableDeepLinking: true, disableInviteFunctions: true, subject: opts.titulo || 'Clase en vivo' };
     if (obs) {
-      Object.assign(cfg, { startWithAudioMuted: true, startWithVideoMuted: true, toolbarButtons: ['fullscreen', 'tileview', 'settings'] });
+      Object.assign(cfg, { startWithAudioMuted: true, startWithVideoMuted: true, resolution: 720, channelLastN: -1, disableShortcuts: true,
+        constraints: { video: { height: { ideal: 720, max: 720, min: 360 } } },
+        toolbarButtons: ['microphone', 'camera', 'tileview', 'participants-pane', 'raisehand', 'fullscreen', 'settings'] });
     } else if (esDocente) {
       Object.assign(cfg, { startWithAudioMuted: false, startWithVideoMuted: false,
         toolbarButtons: ['microphone', 'camera', 'desktop', 'tileview', 'raisehand', 'participants-pane', 'mute-everyone', 'mute-video-everyone', 'select-background', 'fullscreen', 'settings'] });
@@ -894,6 +907,7 @@ async function montarVideoJitsi(hostId, classId, opts = {}) {
     api.addListener('videoConferenceJoined', (e) => {
       _salaState.local = e.id; _contarSala();
       if (esDocente) setTimeout(_fijarYo, 800); else if (!obs) _buscarDocente();
+      if (obs) setTimeout(() => { try { api.executeCommand('setVideoQuality', 720); if (!_salaState.tile) api.executeCommand('toggleTileView'); } catch (e) {} }, 1200);
     });
     api.addListener('participantJoined', (e) => {
       _contarSala();
@@ -1474,6 +1488,9 @@ let _llamadoVisto = '', _camLlamadoHasta = 0, _camLlamadoTimer = null, _lp = nul
 const LLAMADO_CAM_MS = 25000;   // la cámara del alumno vuelve a apagarse sola tras confirmar
 
 function _limpiarLista() {
+  if (_fiscPuertaUnsub) { try { _fiscPuertaUnsub(); } catch (e) {} _fiscPuertaUnsub = null; }
+  _fiscMontado = false;
+  if (currentRole === 'fiscalizador' && _teacherRTListener) { try { _teacherRTListener(); } catch (e) {} _teacherRTListener = null; }
   const ov = document.getElementById('llamadoOv'); if (ov) ov.remove();
   if (_camLlamadoTimer) { clearTimeout(_camLlamadoTimer); _camLlamadoTimer = null; }
   if (_lpTileTimer) { clearTimeout(_lpTileTimer); _lpTileTimer = null; }
@@ -1529,7 +1546,7 @@ function cargarAlumnosRT(classId) {
   const cont = document.getElementById('teacherAlumnosRT');
   if (!cont) return;
   if (_teacherRTListener) { _teacherRTListener(); _teacherRTListener = null; }
-  _lp = { classId, courseName: '', roster: [], att: [], pases: new Map(), llamadoId: '', llamadoUids: [], sala: new Set(), salaOk: false, listo: false };
+  _lp = { classId, courseName: '', roster: [], att: [], pases: new Map(), llamadoId: '', llamadoUids: [], sala: new Set(), salaOk: false, listo: false, fisc: [], fiscVistos: new Set() };
   const unsubs = [];
   const cargarRoster = async () => {
     if (!_lp || !_lp.courseName) return;
@@ -1557,6 +1574,13 @@ function cargarAlumnosRT(classId) {
   unsubs.push(db.collection('pasesLista').where('classId', '==', classId).onSnapshot(snap => {
     const m = new Map(); snap.docs.forEach(d => { const x = d.data(); if (x.llamadoId === _lp.llamadoId) m.set(x.uid, x); }); _lp.pases = m; pintarListaProfe();
   }, () => {}));
+  if (currentRole !== 'fiscalizador') {   // el profesor/admin ve las solicitudes de los fiscalizadores
+    unsubs.push(db.collection('solicitudesFisc').where('classId', '==', classId).onSnapshot(snap => {
+      _lp.fisc = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      _lp.fisc.filter(x => x.estado === 'pendiente' && !_lp.fiscVistos.has(x.id)).forEach(x => { _lp.fiscVistos.add(x.id); toast(`🔍 ${x.fiscName || 'Un fiscalizador'} solicita entrar a la sala. Respóndele en el panel «Lista de la clase».`, 'warning', 12000); });
+      pintarListaProfe();
+    }, () => {}));
+  }
   _teacherRTListener = () => unsubs.forEach(u => { try { u(); } catch (e) {} });
 }
 function pintarListaProfe() {
@@ -1566,26 +1590,78 @@ function pintarListaProfe() {
   _lp.roster.forEach(u => filas.set(u.uid, { uid: u.uid, nombre: u.name || u.displayName || u.email || '—', visto: u.lastSeen && u.lastSeen.toDate ? u.lastSeen.toDate().getTime() : 0, enClase: u.lastClassId === _lp.classId }));
   porUid.forEach((a, k) => { if (!filas.has(k)) filas.set(k, { uid: k, nombre: a.userName || '—', visto: 0, enClase: false }); });
   const lista = [...filas.values()].sort((x, y) => x.nombre.localeCompare(y.nombre));
-  if (!lista.length) { cont.innerHTML = '<div class="empty-state" style="padding:14px"><p style="font-size:12px">' + (_lp.listo ? 'Aún no hay alumnos matriculados ni conectados.' : 'Cargando...') + '</p></div>'; return; }
+  const esF = currentRole === 'fiscalizador';
+  const llamMs = Number(_lp.llamadoId) || 0, ms = t => (t && t.toMillis ? t.toMillis() : 0);
+  const solicHtml = esF ? '' : (_lp.fisc || []).map(x => {
+    if (x.estado === 'pendiente') return `<div class="lp-solic"><div>🔍 <strong>${escHtml(x.fiscName || 'Fiscalizador')}</strong> ${x.institucion ? '(' + escHtml(x.institucion) + ') ' : ''}solicita entrar a observar la clase.</div><div class="lp-acciones"><button class="pri" onclick="resolverSolicitudFisc('${escHtml(x.id)}', true)">✅ Aprobar</button><button onclick="resolverSolicitudFisc('${escHtml(x.id)}', false)">✖ Rechazar</button></div></div>`;
+    if (x.estado === 'aprobada' && ms(x.listaSolicitadaAt) && ms(x.listaSolicitadaAt) > llamMs) return `<div class="lp-solic"><div>🔍 <strong>${escHtml(x.fiscName || 'Fiscalizador')}</strong> pide que pases lista.</div><div class="lp-acciones"><button class="pri" onclick="iniciarLlamado()">✋ Pasar lista ahora</button></div></div>`;
+    return '';
+  }).join('');
+  const accionesF = esF
+    ? '<button class="pri" onclick="solicitarListaProfe()">🙋 Pedir al profesor que pase lista</button>'
+    : '<button class="pri" onclick="iniciarLlamado()">✋ Pasar lista (todos)</button><button onclick="silenciarTodos()" title="Silencia los micrófonos de todos">🔇 Silenciar a todos</button>';
+  if (!lista.length) { cont.innerHTML = solicHtml + '<div class="empty-state" style="padding:14px"><p style="font-size:12px">' + (_lp.listo ? 'Aún no hay alumnos matriculados ni conectados.' : 'Cargando...') + '</p></div>' + (_lp.listo ? '<div class="lp-acciones">' + accionesF + '</div>' : ''); return; }
+
   const enSalaF = f => _lp.salaOk ? _lp.sala.has(_norm(f.nombre)) : (f.enClase && f.visto && ahora - f.visto < 420000);
   const asistio = lista.filter(f => porUid.has(f.uid)).length;
   const llamados = _lp.llamadoUids.length ? lista.filter(f => _lp.llamadoUids.includes(f.uid)) : lista;
   const presentes = _lp.llamadoId ? llamados.filter(f => _lp.pases.has(f.uid)).length : 0;
   const nSala = lista.filter(enSalaF).length;
   cont.innerHTML = `
+    ${solicHtml}
     <div class="lp-resumen">Asistieron hoy: <strong>${asistio}</strong>/${lista.length} · En sala: <strong>${nSala}</strong>${_lp.llamadoId ? ` · ✋ Presentes: <strong>${presentes}</strong>/${llamados.length}` : ''}</div>
-    <div class="lp-acciones">
-      <button class="pri" onclick="iniciarLlamado()">✋ Pasar lista (todos)</button>
-      <button onclick="silenciarTodos()" title="Silencia los micrófonos de todos">🔇 Silenciar a todos</button>
-    </div>
+    <div class="lp-acciones">${accionesF}</div>
     <div class="lp-lista">${lista.map(f => {
       const a = porUid.get(f.uid), ps = _lp.pases.get(f.uid), enSala = enSalaF(f);
       const dot = enSala ? 'lp-on' : (a ? 'lp-warn' : 'lp-off');
       const tit = enSala ? 'En la sala ahora' : a ? 'Ya ingresó hoy, no está en la sala' : 'Aún no ingresa';
       const tags = [enSala ? '📹' : '', ps ? `✅${ps.camara ? '🎥' : ''}${ps.microfono ? '🎤' : ''}` : ''].filter(Boolean).join(' ');
-      return `<div class="lp-row"><span class="lp-dot ${dot}" title="${tit}">●</span><span class="lp-name" title="${escHtml(f.nombre)} — ${tit}">${escHtml(f.nombre)}</span><span class="lp-tags">${tags}</span><button class="lp-b" title="Pedirle presente con cámara y micrófono" onclick="iniciarLlamado('${escHtml(f.uid)}')">✋</button></div>`;
+      return `<div class="lp-row"><span class="lp-dot ${dot}" title="${tit}">●</span><span class="lp-name" title="${escHtml(f.nombre)} — ${tit}">${escHtml(f.nombre)}</span><span class="lp-tags">${tags}</span>${esF ? '' : `<button class="lp-b" title="Pedirle presente con cámara y micrófono" onclick="iniciarLlamado('${escHtml(f.uid)}')">✋</button>`}</div>`;
     }).join('')}</div>
     <div class="lp-resumen" style="margin-top:6px">● verde: en la sala · ámbar: ya ingresó hoy · gris: no ha ingresado · 📹 en la sala</div>`;
+}
+/* ── Fiscalizador: pedir acceso al profesor antes de entrar, y pedirle que pase lista ── */
+let _fiscPuertaUnsub = null, _fiscMontado = false, _fiscUltListaPedida = 0;
+function _fiscPuerta(classId, cls, optsSala) {
+  const host = document.getElementById('jitsiHost'); if (!host) return;
+  if (_fiscPuertaUnsub) { _fiscPuertaUnsub(); _fiscPuertaUnsub = null; }
+  _fiscMontado = false;
+  const ref = db.collection('solicitudesFisc').doc(`${classId}__${currentUser.uid}`);
+  const caja = (ic, txt, btn) => { if (_fiscMontado) return; const h = document.getElementById('jitsiHost'); if (h) h.innerHTML = `<div class="video-placeholder" style="background:#0d1f14"><div class="fisc-gate"><div class="ic">${ic}</div><p>${txt}</p>${btn || ''}</div></div>`; };
+  const btnSolicitar = (t) => `<button onclick="solicitarAccesoSala('${classId}')">${t}</button>`;
+  _fiscPuertaUnsub = ref.onSnapshot(d => {
+    const x = d.exists ? d.data() : null;
+    if (x && x.estado === 'aprobada') { if (!_fiscMontado) { _fiscMontado = true; montarVideoJitsi('jitsiHost', classId, optsSala); } }
+    else if (x && x.estado === 'pendiente') caja('⏳', 'Solicitud enviada. Esperando que el profesor autorice tu ingreso...');
+    else if (x && x.estado === 'rechazada') caja('🚫', 'El profesor no autorizó el ingreso en este momento.', btnSolicitar('🔐 Volver a solicitar'));
+    else caja('🔐', 'Para observar esta clase debes pedir autorización al profesor.', btnSolicitar('🔐 Solicitar acceso a la sala'));
+  }, e => caja('⚠️', 'No se pudo consultar la autorización: ' + escHtml(e.message)));
+}
+async function solicitarAccesoSala(classId) {
+  try {
+    const me = (await db.collection('users').doc(currentUser.uid).get()).data() || {};
+    const cls = (await db.collection('liveClasses').doc(classId).get()).data() || {};
+    const ref = db.collection('solicitudesFisc').doc(`${classId}__${currentUser.uid}`);
+    const base = { estado: 'pendiente', at: firebase.firestore.FieldValue.serverTimestamp() };
+    const ya = await ref.get();
+    if (ya.exists) await ref.update(base);
+    else await ref.set({ ...base, classId, classTitle: cls.title || '', courseName: cls.courseName || '', fiscUid: currentUser.uid, fiscName: me.name || currentUser.displayName || '', institucion: me.institucion || '' });
+    toast('🔐 Solicitud enviada al profesor.', 'success', 4000);
+  } catch (e) { toast('❌ ' + e.message, 'error', 7000); }
+}
+async function solicitarListaProfe() {
+  if (!_lp) return;
+  if (Date.now() - _fiscUltListaPedida < 60000) return toast('Ya se lo pediste hace un momento. Espera un minuto para volver a pedirlo.', 'info');
+  try {
+    await db.collection('solicitudesFisc').doc(`${_lp.classId}__${currentUser.uid}`).update({ listaSolicitadaAt: firebase.firestore.FieldValue.serverTimestamp() });
+    _fiscUltListaPedida = Date.now(); toast('🙋 Le pediste al profesor que pase lista. Verás los resultados en este panel.', 'success', 6000);
+  } catch (e) { toast('❌ ' + e.message, 'error', 7000); }
+}
+async function resolverSolicitudFisc(id, ok) {
+  try {
+    await db.collection('solicitudesFisc').doc(id).update({ estado: ok ? 'aprobada' : 'rechazada', resueltoPor: currentUser.uid, resueltoNombre: currentUser.displayName || '', resueltoAt: firebase.firestore.FieldValue.serverTimestamp() });
+    toast(ok ? '✅ Ingreso autorizado.' : 'Solicitud rechazada.', ok ? 'success' : 'info', 4000);
+  } catch (e) { toast('❌ ' + e.message, 'error', 7000); }
 }
 async function iniciarLlamado(uid) {
   if (!_lp) return;
@@ -1736,6 +1812,7 @@ function updateSidebar() {
     { label:'➕ Clase suelta',    view:'new-class'        },
     { label:'🎓 Alumnos',         view:'alumnos'          },
     { label:'👨‍🏫 Profesores',      view:'profesores'       },
+    { label:'🔍 Fiscalizadores',    view:'fiscalizadores'   },
     { label:'👥 Asistencia',      view:'attendance'       },
     { label:'📁 Carpetas de Cursos', view:'carpetas'      },
     { label:'📊 Reportes',        view:'reports'          },
@@ -1750,6 +1827,10 @@ function updateSidebar() {
     { label:'📖 Libro de Clases', view:'libro-clases'     },
     { label:'📊 Reportes',        view:'teacher-reports'  },
     { label:'📁 Archivo de Cursos', view:'carpetas'       },
+  ] : (isFiscalizador && _fiscRestr()) ? [
+    { label:'📁 Carpetas de Cursos',  view:'carpetas'         },
+    { label:'📹 Clases',              view:'fisc-clases'      },
+    { label:'📖 Libro de Clases',     view:'fisc-libro'       },
   ] : isFiscalizador ? [
     { label:'🔍 Panel Fiscalización', view:'fisc-dashboard'   },
     { label:'📹 Clases',              view:'fisc-clases'      },
@@ -1775,7 +1856,11 @@ function closeSidebar() { document.getElementById('sidebar').classList.remove('o
    ROUTER
 ════════════════════════════════════════════════ */
 let currentView = '';
+/* Fiscalizador con acceso limitado a ciertos cursos: solo ve Carpetas, Clases y Libro, filtrados a esos cursos */
+function _fiscRestr() { return currentRole === 'fiscalizador' && _fiscAcc && Array.isArray(_fiscAcc.cursos) && _fiscAcc.cursos.length ? _fiscAcc.cursos : null; }
+function _fiscOk(nombre) { const r = _fiscRestr(); return !r || r.includes(nombre); }
 function navigate(view, params={}) {
+  if (_fiscRestr() && !['carpetas', 'carpeta-curso', 'fisc-clases', 'fisc-libro', 'live-room', 'class-room'].includes(view.split('/')[0]) && !/room|sala/i.test(view)) view = 'carpetas';
   if (currentView === 'teacher-room' && view !== 'teacher-room') {
     if (_teacherClassTimer) { clearInterval(_teacherClassTimer); _teacherClassTimer = null; }
     if (_teacherRTListener) { _teacherRTListener(); _teacherRTListener = null; }
@@ -1798,7 +1883,7 @@ function navigate(view, params={}) {
 }
 
 function renderMain(view, params={}) {
-  if (!view) view = currentRole==='admin' ? 'dashboard' : currentRole==='teacher' ? 'live-classes' : currentRole==='fiscalizador' ? 'fisc-dashboard' : 'my-courses';
+  if (!view) view = currentRole==='admin' ? 'dashboard' : currentRole==='teacher' ? 'live-classes' : currentRole==='fiscalizador' ? (_fiscRestr() ? 'carpetas' : 'fisc-dashboard') : 'my-courses';
   currentView = view;
   try { if (currentUser) sessionStorage.setItem('inasep_online_nav', JSON.stringify({ uid: currentUser.uid, view: view, params: params || {} })); } catch (e) {}
   const mc = document.getElementById('mainContent');
@@ -1814,6 +1899,7 @@ function renderMain(view, params={}) {
     'schedule':            renderSchedule,
     'alumnos':             renderAlumnos,
     'profesores':          renderProfesores,
+    'fiscalizadores':      renderFiscalizadores,
     'teacher-attendance':  renderTeacherAttendance,
     'teacher-reports':     renderTeacherReports,
     'my-courses':          renderMyCourses,
@@ -2320,7 +2406,7 @@ async function renderClassRoom(mc, params={}) {
     <div class="obs-banner">
       <div style="font-size:34px">👁️</div>
       <div><div style="font-weight:700;color:var(--green-900);font-size:15px">Modo observador (fiscalización)</div>
-      <div style="font-size:13px;color:var(--text-mid);line-height:1.6">Entras sin permisos de moderación, con micrófono y cámara apagados. Este acceso queda registrado para auditoría.</div></div>
+      <div style="font-size:13px;color:var(--text-mid);line-height:1.6">Para entrar debes solicitar acceso al profesor. Dentro entras sin permisos de moderación y puedes activar tu cámara y micrófono. Cada acceso queda registrado para auditoría.</div></div>
     </div>` : `
     <div class="attendance-check-box ${isPresent?'checked':''}" id="attCheckBox" style="margin-bottom:18px">
       <span class="check-label">📋 Registro de Asistencia — ${new Date().toLocaleDateString('es-CL',{weekday:'long',day:'numeric',month:'long',year:'numeric'})}</span>
@@ -2351,7 +2437,8 @@ async function renderClassRoom(mc, params={}) {
       ${salaOk && activa ? `<div class="sala-toolbar"><button class="btn btn-sm btn-secondary" onclick="reingresarSala('${classId}')">🔄 Reingresar a la sala</button><button class="btn btn-sm btn-secondary" onclick="pantallaCompletaSala()">⛶ Pantalla completa horizontal</button><span style="color:var(--text-mid)">Si te desconectaste o la sala no carga, reingresa aquí.</span></div>` : ''}
         </div>
       </div>
-      <aside class="sala-side">
+      <aside class="sala-side${esFisc ? ' con-lista' : ''}">
+        ${esFisc ? `<div class="lp-card"><div class="lp-head"><span>👥 Lista de la clase</span></div><div id="teacherAlumnosRT"><div class="empty-state" style="padding:10px"><p style="font-size:12px">Cargando...</p></div></div></div>` : ''}
         <div class="sala-tabs"><button class="sala-tab active" data-tab="chat" onclick="salaTab('chat')">💬 Chat de la clase</button></div>
         <div class="sala-pane active" id="pane-chat">${htmlChat(classId, !esFisc)}</div>
       </aside>
@@ -2359,7 +2446,11 @@ async function renderClassRoom(mc, params={}) {
     <div style="margin-top:8px"><button class="btn btn-secondary" onclick="salirSalaAlumno('${classId}')">🚪 ${esFisc ? 'Salir de la observación' : 'Salir de la Clase'}</button></div>`;
 
   initClassChat(classId, !esFisc);
-  if (salaOk && activa) montarVideoJitsi('jitsiHost', classId, { teacherName: _nombresRelatores(cls, (_ramoAhora(cls) || {}).actual), titulo: _asuntoSala(cls) });
+  if (salaOk && activa) {
+    const optsSala = { teacherName: _nombresRelatores(cls, (_ramoAhora(cls) || {}).actual), titulo: _asuntoSala(cls) };
+    if (esFisc) _fiscPuerta(classId, cls, optsSala); else montarVideoJitsi('jitsiHost', classId, optsSala);
+  }
+  if (esFisc) cargarAlumnosRT(classId);   // lista de la clase (solo lectura) junto al video
   escucharEstadoClase(classId, cls.status);
   iniciarRamoTicker(cls);
 }
@@ -3616,6 +3707,127 @@ async function crearAlumno() {
     else toast('❌ Error: '+e.message,'error');
   }
 }
+/* ════════════════════════════════════════════════
+   GESTIÓN DE FISCALIZADORES (SPD / OS10) — solo administrador
+   Solo lectura en toda la plataforma; entran a la sala como observadores y cada acceso queda registrado.
+   Acceso opcional por curso y por fechas (vacío = todos los cursos / sin límite de fechas).
+════════════════════════════════════════════════ */
+let _fiscLista = {};
+async function renderFiscalizadores(mc) {
+  mc.innerHTML = `
+    <div class="page-header">
+      <div><h2>🔍 Fiscalizadores</h2><div class="breadcrumb">SPD · OS10 — acceso de solo lectura, con registro de cada ingreso</div></div>
+      <button class="btn btn-primary" onclick="showFiscalizadorModal()">➕ Agregar Fiscalizador</button>
+    </div>
+    <div class="card">
+      <div class="card-header"><h3>🔍 Fiscalizadores registrados</h3><button class="btn btn-sm btn-secondary" onclick="cargarListaFiscalizadores()">🔄 Actualizar</button></div>
+      <div id="fiscList"><div class="empty-state"><div class="icon">⏳</div><p>Cargando...</p></div></div>
+    </div>
+    <p style="font-size:12.5px;color:var(--text-mid);margin-top:12px;line-height:1.6">Un fiscalizador <strong>sin cursos marcados</strong> ve toda la plataforma (panel, asistencia, reportes, alumnos, horario, carpetas y libro). Con <strong>cursos marcados</strong> solo ve Carpetas, Clases y Libro de esos cursos, y solo puede entrar a sus salas. Con fechas, su cuenta funciona únicamente dentro de ese período.</p>`;
+  cargarListaFiscalizadores();
+}
+function _fiscAccesoTxt(u) {
+  const a = u.fiscAcceso || {}, hoy = todayStr(), f = x => x.split('-').reverse().join('-');
+  const cur = Array.isArray(a.cursos) && a.cursos.length ? a.cursos.map(c => `<span class="badge badge-green" style="font-size:10.5px;margin:1px 2px 1px 0">${escHtml(c)}</span>`).join('') : '<span class="badge badge-blue" style="font-size:10.5px">Todos los cursos</span>';
+  let vig = '<span style="font-size:11.5px;color:var(--text-light)">Sin límite de fechas</span>';
+  if (a.desde || a.hasta) {
+    const fuera = (a.desde && hoy < a.desde) ? ' <span class="badge badge-orange" style="font-size:10px">aún no inicia</span>' : (a.hasta && hoy > a.hasta) ? ' <span class="badge badge-red" style="font-size:10px">vencido</span>' : '';
+    vig = `<span style="font-size:11.5px">${a.desde ? 'Desde ' + f(a.desde) : ''}${a.desde && a.hasta ? ' ' : ''}${a.hasta ? 'hasta ' + f(a.hasta) : ''}${fuera}</span>`;
+  }
+  return cur + '<div style="margin-top:3px">' + vig + '</div>';
+}
+async function cargarListaFiscalizadores() {
+  const cont = document.getElementById('fiscList'); if (!cont) return;
+  try {
+    const snap = await db.collection('users').where('role', '==', 'fiscalizador').get();
+    _fiscLista = {}; snap.docs.forEach(d => { _fiscLista[d.id] = { uid: d.id, ...d.data() }; });
+    if (snap.empty) { cont.innerHTML = '<div class="empty-state"><div class="icon">🔍</div><p>Aún no hay fiscalizadores. Agrega el primero con el botón de arriba.</p></div>'; return; }
+    const lista = Object.values(_fiscLista).sort((a, b) => (a.name || '').localeCompare(b.name || '', 'es'));
+    cont.innerHTML = `<div class="table-wrap"><table>
+      <thead><tr><th>Nombre</th><th>Institución</th><th>Acceso</th><th>Estado</th><th>Contraseña inicial</th><th>Acciones</th></tr></thead>
+      <tbody>${lista.map(u => `<tr>
+        <td><strong>${escHtml(u.name || '—')}</strong><div style="font-family:'DM Mono';font-size:12px;color:var(--text-mid)">${escHtml(u.rut || '—')}</div></td>
+        <td>${escHtml(u.institucion || '—')}</td>
+        <td>${_fiscAccesoTxt(u)}</td>
+        <td>${u.suspendido === true ? '<span class="badge badge-red">⏸ Suspendido</span>' : '<span class="badge badge-green">✅ Activo</span>'}</td>
+        <td><span class="badge badge-orange" style="font-family:'DM Mono';cursor:pointer" title="Clic para revelar" onclick="this.textContent=this.textContent==='••••••'?'${escHtml(rutToPassword(u.rut || ''))}':'••••••'">••••••</span></td>
+        <td style="white-space:nowrap">
+          <button class="btn btn-sm btn-secondary" title="Editar institución, cursos y fechas" onclick="showFiscalizadorModal('${u.uid}')">✏️ Acceso</button>
+          <button class="btn btn-sm btn-secondary" title="Ver ingresos a salas" onclick="verAccesosFisc('${u.uid}')">📋 Ingresos</button>
+          ${u.suspendido === true ? `<button class="btn btn-sm btn-success" onclick="suspenderFisc('${u.uid}', false)">▶ Reactivar</button>` : `<button class="btn btn-sm btn-secondary" onclick="suspenderFisc('${u.uid}', true)">⏸ Suspender</button>`}
+          <button class="btn btn-sm btn-danger" onclick="eliminarFisc('${u.uid}')">🗑️</button>
+        </td></tr>`).join('')}</tbody></table></div>`;
+  } catch (e) { cont.innerHTML = `<div class="empty-state"><div class="icon">❌</div><p>${escHtml(e.message)}</p></div>`; }
+}
+async function showFiscalizadorModal(uid) {
+  await _cargarCursosMat();
+  const u = uid ? (_fiscLista[uid] || {}) : {}, a = u.fiscAcceso || {}, sel = new Set(a.cursos || []);
+  const inst = u.institucion || 'OS10';
+  const cursos = _cursosMat.length ? `<div style="max-height:190px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:6px 10px">${_cursosMat.map(c => `
+      <label style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:13px;cursor:pointer"><input type="checkbox" class="fcur-chk" value="${escHtml(c.name)}" ${sel.has(c.name) ? 'checked' : ''}> <span>${escHtml(c.name)}${c.cerrado ? ' <span class="badge badge-gray" style="font-size:10px">cerrado</span>' : ''}</span></label>`).join('')}</div>` : '<p style="font-size:12.5px;color:var(--text-mid)">Aún no hay cursos creados: tendrá acceso a todos.</p>';
+  openModal(`
+    <h3>${uid ? '✏️ Acceso de ' + escHtml(u.name || 'fiscalizador') : '➕ Agregar Fiscalizador'}</h3>
+    ${uid ? '' : `<div class="form-group"><label>Nombre completo *</label><input type="text" id="fi_nombre" placeholder="Ej: Juan Pérez Soto"></div>
+    <div class="form-group"><label>RUT (sin puntos, con guión) *</label><input type="text" id="fi_rut" placeholder="Ej: 12345678-9" maxlength="12" style="font-family:'DM Mono';font-size:15px" oninput="formatRutInput(this)"><small>Contraseña inicial = últimos 6 dígitos del RUT.</small></div>`}
+    <div class="form-group"><label>Institución</label>
+      <select id="fi_inst">${['SPD', 'OS10', 'Otra'].map(x => `<option ${x === inst ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+    <div class="form-group"><label>Cursos a los que puede acceder <small style="font-weight:400">(ninguno marcado = todos)</small></label>${cursos}</div>
+    <div class="form-group" style="display:flex;gap:10px;flex-wrap:wrap">
+      <div style="flex:1;min-width:140px"><label>Válido desde <small style="font-weight:400">(opcional)</small></label><input type="date" id="fi_desde" value="${escHtml(a.desde || '')}"></div>
+      <div style="flex:1;min-width:140px"><label>Válido hasta <small style="font-weight:400">(opcional)</small></label><input type="date" id="fi_hasta" value="${escHtml(a.hasta || '')}"></div>
+    </div>
+    <div class="modal-actions"><button class="btn btn-secondary" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="guardarFiscalizador('${uid || ''}')">✅ Guardar</button></div>`);
+}
+async function guardarFiscalizador(uid) {
+  const inst = document.getElementById('fi_inst').value;
+  const cursos = [...document.querySelectorAll('.fcur-chk:checked')].map(x => x.value);
+  const desde = document.getElementById('fi_desde').value || '', hasta = document.getElementById('fi_hasta').value || '';
+  if (desde && hasta && hasta < desde) return toast('⚠️ La fecha "hasta" no puede ser anterior a "desde".', 'warning');
+  const fiscAcceso = { cursos, desde, hasta };
+  try {
+    if (uid) {
+      await db.collection('users').doc(uid).update({ institucion: inst, fiscAcceso });
+      closeModal(); toast('✅ Acceso actualizado.', 'success'); return cargarListaFiscalizadores();
+    }
+    const nombre = document.getElementById('fi_nombre').value.trim(), rut = document.getElementById('fi_rut').value.trim();
+    if (!nombre) return toast('⚠️ Ingresa el nombre.', 'warning');
+    if (!validarRut(rut)) return toast('⚠️ RUT inválido.', 'warning');
+    const email = rutToEmail(rut), pass = rutToPassword(rut);
+    const ex = await db.collection('users').where('rut', '==', rut).limit(1).get();
+    if (!ex.empty) return toast('⚠️ Este RUT ya está registrado en la plataforma.', 'warning');
+    const cred = await secondaryAuth.createUserWithEmailAndPassword(email, pass);
+    await cred.user.updateProfile({ displayName: nombre });
+    await db.collection('users').doc(cred.user.uid).set({ uid: cred.user.uid, email, name: nombre, rut, role: 'fiscalizador', institucion: inst, fiscAcceso, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+    await secondaryAuth.signOut();
+    closeModal(); toast(`✅ Fiscalizador ${nombre} creado. Contraseña inicial: ${pass}`, 'success', 8000); cargarListaFiscalizadores();
+  } catch (e) {
+    if (e.code === 'auth/email-already-in-use') toast('⚠️ Este RUT ya tiene una cuenta.', 'warning'); else toast('❌ ' + e.message, 'error');
+  }
+}
+async function suspenderFisc(uid, susp) {
+  const u = _fiscLista[uid] || {};
+  if (susp && !confirm(`¿Suspender el acceso de ${u.name || 'este fiscalizador'}? No podrá entrar hasta que lo reactives.`)) return;
+  try {
+    await db.collection('users').doc(uid).update(susp ? { suspendido: true, suspendidoAt: firebase.firestore.FieldValue.serverTimestamp(), suspendidoPor: currentUser.uid } : { suspendido: false });
+    toast(susp ? '⏸ Acceso suspendido.' : '✅ Acceso reactivado.', 'success'); cargarListaFiscalizadores();
+  } catch (e) { toast('❌ ' + e.message, 'error'); }
+}
+async function eliminarFisc(uid) {
+  const u = _fiscLista[uid] || {};
+  if (!confirm(`¿Eliminar a "${u.name || 'este fiscalizador'}"? Perderá el acceso. El registro de sus ingresos a salas se conserva.`)) return;
+  try { await db.collection('users').doc(uid).delete(); toast('🗑️ Fiscalizador eliminado.', 'success'); cargarListaFiscalizadores(); }
+  catch (e) { toast('❌ ' + e.message, 'error'); }
+}
+async function verAccesosFisc(uid) {
+  const u = _fiscLista[uid] || {};
+  openModal(`<h3>📋 Ingresos de ${escHtml(u.name || 'fiscalizador')}</h3><div id="fiscAccBody"><p style="font-size:13px;color:var(--text-mid)">Cargando...</p></div><div class="modal-actions"><button class="btn btn-secondary" onclick="closeModal()">Cerrar</button></div>`);
+  try {
+    const sn = await db.collection('fiscAccesos').where('userId', '==', uid).get();
+    const L = sn.docs.map(d => d.data()).sort((a, b) => (b.at && b.at.toMillis ? b.at.toMillis() : 0) - (a.at && a.at.toMillis ? a.at.toMillis() : 0)).slice(0, 60);
+    document.getElementById('fiscAccBody').innerHTML = L.length ? `<div class="table-wrap" style="max-height:340px;overflow:auto"><table><thead><tr><th>Fecha y hora</th><th>Clase</th></tr></thead><tbody>${L.map(a => `<tr><td style="white-space:nowrap;font-size:12px">${fmtDateTime(a.at)}</td><td>${escHtml(a.classTitle || a.classId || '')}</td></tr>`).join('')}</tbody></table></div>` : '<p style="font-size:13px;color:var(--text-mid)">Aún no ha entrado a ninguna sala.</p>';
+  } catch (e) { document.getElementById('fiscAccBody').innerHTML = `<p style="color:var(--danger);font-size:13px">${escHtml(e.message)}</p>`; }
+}
+
 async function renderProfesores(mc) {
   mc.innerHTML = `
     <div class="page-header">
@@ -4182,6 +4394,7 @@ async function cargarFiscClases() {
       return tb-ta;
     });
     if (status) docs = docs.filter(d=>d.data().status===status);
+    if (_fiscRestr()) docs = docs.filter(d => _fiscOk(_nombreCursoDe(d.data())));
     if (!docs.length) { cont.innerHTML='<div class="empty-state"><div class="icon">📭</div><p>Sin clases con ese filtro.</p></div>'; return; }
     cont.innerHTML = `<div class="card"><div class="table-wrap"><table>
       <thead><tr><th>Título</th><th>Curso</th><th>Profesor</th><th>Fecha</th><th>Duración</th><th>Estado</th><th></th></tr></thead>
@@ -5087,6 +5300,7 @@ async function renderCarpetas(mc) {
     const snap = await db.collection('liveClasses').get();
     let clases = snap.docs.map(d => ({ id: d.id, ...d.data() }));
     if (currentRole === 'teacher') clases = clases.filter(_esMiClase);
+    if (_fiscRestr()) clases = clases.filter(c => _fiscOk(_nombreCursoDe(c)));
     const alSnap = await db.collection('users').where('role', '==', 'student').get();
     const alumnos = alSnap.docs.map(d => d.data());
     const mapa = {};
@@ -5225,6 +5439,7 @@ async function renderCarpetaCurso(mc, params = {}) {
   if (!name) return navigate('carpetas');
   mc.innerHTML = `<div class="empty-state"><div class="icon">⏳</div><p>Cargando carpeta del curso...</p></div>`;
   try {
+    if (!_fiscOk(name)) return navigate('carpetas');
     _curso = await cargarCurso(name);
     _cursoTab = ['matriz','dia','ramos','alumnos'].includes(params.tab) ? params.tab : 'matriz'; _cursoDia = _curso.dias.length ? _curso.dias[_curso.dias.length - 1].fecha : '';
     const c = _curso;
@@ -5548,6 +5763,7 @@ async function renderLibroClases(mc) {
     const snap = await db.collection('libroClases').orderBy('fecha','desc').limit(300).get();
     _libroDocs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
     if (currentRole === 'teacher') _libroDocs = _libroDocs.filter(l => !l.firmaDocente || l.firmaDocente.uid === currentUser.uid);
+    if (_fiscRestr()) _libroDocs = _libroDocs.filter(l => _fiscOk(l.curso || ''));
     if (staff) {
       try {
         const fin = await db.collection('liveClasses').where('status','==','finished').get();
@@ -5598,7 +5814,7 @@ function pintarLibro() {
 async function exportLibroClases() {
   const snap = await db.collection('libroClases').orderBy('fecha','desc').get();
   const rows = [['Fecha','Curso','Modalidad','Materia Tratada','Docente','Asistentes','Firmado','Fecha Firma']];
-  snap.docs.forEach(d => { const l = d.data(); rows.push([fmtDate(l.fecha), l.curso||'', l.modalidad||'online', l.materiaTratada||'', l.firmaDocente?.nombre||'', l.asistentesCount??'', l.firmaDocente?.firmado?'Sí':'No', l.firmaDocente?.fecha?fmtDateTime(l.firmaDocente.fecha):'']); });
+  snap.docs.filter(d => _fiscOk(d.data().curso || '')).forEach(d => { const l = d.data(); rows.push([fmtDate(l.fecha), l.curso||'', l.modalidad||'online', l.materiaTratada||'', l.firmaDocente?.nombre||'', l.asistentesCount??'', l.firmaDocente?.firmado?'Sí':'No', l.firmaDocente?.fecha?fmtDateTime(l.firmaDocente.fecha):'']); });
   const ws = XLSX.utils.aoa_to_sheet(rows); ws['!cols'] = [{wch:12},{wch:28},{wch:50},{wch:26},{wch:12},{wch:10},{wch:20}];
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Libro de Clases');
   XLSX.writeFile(wb, `libro_de_clases_${todayStr()}.xlsx`);
