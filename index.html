@@ -512,6 +512,16 @@ iframe.video-frame { width:100%; height:100%; min-height:500px; border:none; }
 .lp-row .lp-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .lp-row .lp-tags { font-size:11px; color:var(--text-mid); white-space:nowrap; }
 .lp-row .lp-b { font-size:11px; padding:1px 6px; border:1px solid var(--border,#d9dfd9); background:#fff; border-radius:5px; cursor:pointer; }
+.cam-aviso { display:flex; align-items:center; gap:10px; background:#fff8e1; border:1px solid #f0d27a; border-left:5px solid #e0a800; border-radius:10px; padding:10px 14px; margin-bottom:12px; font-size:13.5px; line-height:1.45; color:#5a4400; }
+.cam-aviso .ic { font-size:22px; } .cam-aviso button { margin-left:auto; flex-shrink:0; padding:7px 12px; border:none; border-radius:8px; background:#b3261e; color:#fff; font-weight:700; cursor:pointer; }
+.cam-aviso.off { background:#fdecea; border-color:#f1a9a0; border-left-color:#b3261e; color:#7a1b15; animation:camParpadeo 1.4s ease-in-out infinite; }
+@keyframes camParpadeo { 50% { box-shadow:0 0 0 4px rgba(179,38,30,.18); } }
+#llamadoCaption { position:fixed; top:12px; left:50%; transform:translateX(-50%); z-index:9990; background:#182E1C; color:#fff; border-bottom:3px solid var(--gold,#EBC700); padding:8px 18px; border-radius:12px; font-size:15px; box-shadow:0 6px 20px rgba(0,0,0,.3); max-width:92vw; text-align:center; }
+#btnMicLlamado { position:fixed; bottom:22px; left:50%; transform:translateX(-50%); z-index:10001; background:#b3261e; color:#fff; border:none; border-radius:30px; padding:14px 24px; font-size:16px; font-weight:700; box-shadow:0 8px 24px rgba(0,0,0,.35); cursor:pointer; }
+.lp-seq { background:#eef7ee; border:1px solid #b9d9bd; border-left:4px solid #1e9e4f; border-radius:8px; padding:8px 10px; margin-bottom:8px; font-size:12.5px; }
+.lp-seq .lp-seq-nom { font-size:15px; font-weight:700; color:var(--green-900); margin:2px 0; } .lp-seq .lp-seq-est { color:var(--text-mid); } .lp-seq .lp-seq-sin { margin-top:4px; color:#7a1b15; } .lp-seq .lp-acciones { margin:6px 0 0; }
+.lp-seq.fin { background:#f4f6f4; border-left-color:#7a8a7d; }
+.lp-row.lp-actual { background:#fff3c4; } .lp-cam { font-size:11px; font-weight:700; } .lp-cam.rojo { color:#b3261e; } .lp-cam.ambar { color:#c77700; }
 .lp-solic { background:#fff8e1; border:1px solid #f0d27a; border-left:4px solid #e0a800; border-radius:8px; padding:8px 10px; margin-bottom:8px; font-size:12.5px; line-height:1.4; }
 .lp-solic .lp-acciones { margin:6px 0 0; }
 .fisc-gate { text-align:center; color:#fff; padding:24px; max-width:420px; } .fisc-gate .ic { font-size:44px; margin-bottom:8px; } .fisc-gate p { font-size:14px; line-height:1.5; margin:0 0 14px; opacity:.9; } .fisc-gate button { font-size:15px; padding:12px 22px; border-radius:10px; border:none; background:var(--gold,#EBC700); color:#182E1C; font-weight:700; cursor:pointer; }
@@ -861,10 +871,36 @@ function _buscarDocente() {
 function _contarSala() {
   try { const n = _jitsiApi.getNumberOfParticipants(); const el = document.getElementById('salaCount'); if (el) el.textContent = n; } catch (e) {}
 }
-function _alCambiarVideo(muted) {
-  if (currentRole !== 'student' || muted) return;
-  if (Date.now() < _camLlamadoHasta) return;                                                    // durante el llamado la cámara puede quedar encendida
-  try { _jitsiApi.executeCommand('toggleVideo'); } catch (e) {}   // fuera de la lista la cámara del alumno permanece apagada
+/* Cámara del alumno: debe permanecer encendida toda la clase (exigencia de fiscalización OS10). No se puede forzar desde el navegador:
+   se avisa en pantalla, se registra cuándo y cuánto tiempo estuvo apagada, y el profesor y el fiscalizador lo ven en la lista. */
+let _cam = { off: false, desde: 0, total: 0, inc: 0 };
+function _camAviso(off) {
+  const el = document.getElementById('camAviso'); if (!el) return;
+  el.classList.toggle('off', !!off);
+  el.innerHTML = off
+    ? `<span class="ic">📷</span><span><strong>Tu cámara está APAGADA.</strong> Enciéndela ahora: ${escHtml(TXT_CAMARA)}</span><button onclick="_camEncender()">📷 Encender cámara</button>`
+    : `<span class="ic">📷</span><span>${escHtml(TXT_CAMARA)}</span>`;
+}
+function _camEncender() { try { _jitsiApi.executeCommand('toggleVideo'); } catch (e) {} }
+async function _camEscribir(extra) {
+  const classId = _salaState.classId; if (!classId || !currentUser) return;
+  try { await db.collection('camaraEventos').doc(`${classId}__${currentUser.uid}`).set({ classId, uid: currentUser.uid, nombre: currentUser.displayName || '', ...extra, updatedAt: firebase.firestore.FieldValue.serverTimestamp() }, { merge: true }); } catch (e) { /* sin registro: la alerta en pantalla sigue */ }
+}
+async function _camIniciar(classId) {
+  _cam = { off: false, desde: 0, total: 0, inc: 0 }; _camAviso(false);
+  try { const d = await db.collection('camaraEventos').doc(`${classId}__${currentUser.uid}`).get(); if (d.exists) { const x = d.data(); _cam.total = x.segundosApagada || 0; _cam.inc = x.incidentes || 0; } } catch (e) {}
+}
+function _alCamaraCambio(muted) {
+  if (currentRole !== 'student') return;
+  const ahora = Date.now();
+  if (muted && !_cam.off) { _cam.off = true; _cam.desde = ahora; _camAviso(true); _camEscribir({ camOn: false, apagadaDesde: ahora, segundosApagada: _cam.total, incidentes: _cam.inc }); }
+  else if (!muted && _cam.off) {
+    const dur = Math.round((ahora - _cam.desde) / 1000); _cam.off = false; _cam.total += dur; if (dur >= CAM_INCIDENTE_SEG) _cam.inc++;
+    _camAviso(false); _camEscribir({ camOn: true, apagadaDesde: null, segundosApagada: _cam.total, incidentes: _cam.inc });
+  }
+}
+async function _alVerificarCamara() {   // si al entrar la cámara quedó apagada (sin permiso, tapada o sin dispositivo)
+  try { if (_jitsiApi && await _jitsiApi.isVideoMuted()) _alCamaraCambio(true); } catch (e) {}
 }
 async function montarVideoJitsi(hostId, classId, opts = {}) {
   const host = document.getElementById(hostId); if (!host) return;
@@ -895,10 +931,12 @@ async function montarVideoJitsi(hostId, classId, opts = {}) {
       Object.assign(cfg, { startWithAudioMuted: false, startWithVideoMuted: false,
         toolbarButtons: ['microphone', 'camera', 'desktop', 'tileview', 'raisehand', 'participants-pane', 'mute-everyone', 'mute-video-everyone', 'select-background', 'fullscreen', 'settings'] });
     } else {
-      Object.assign(cfg, { startWithAudioMuted: true, startWithVideoMuted: true, disableShortcuts: true, filmstrip: { disabled: true }, channelLastN: 4,
+      // Alumno: entra con cámara encendida (liviana: 480p máx. a 15 fps) y micrófono apagado; solo recibe al profesor (o al alumno que se llama "al frente")
+      Object.assign(cfg, { startWithAudioMuted: true, startWithVideoMuted: false, disableShortcuts: true, filmstrip: { disabled: true }, channelLastN: 2, resolution: 480,
+        constraints: { video: { height: { ideal: 480, max: 480, min: 240 }, frameRate: { ideal: 15, max: 15 } } },
         toolbarButtons: ['microphone', 'raisehand', 'fullscreen', 'settings'] });
     }
-    _salaState = { local: null, pinned: false, tile: false, teacher: _normLista(opts.teacherName), timer: null };
+    _salaState = { local: null, pinned: false, tile: false, teacher: _normLista(opts.teacherName), timer: null, classId };
     const api = new JitsiMeetExternalAPI(j.domain, {
       roomName: j.room, jwt: j.jwt, parentNode: host, width: '100%', height: '100%',
       userInfo: { displayName: currentUser.displayName || '' }, configOverwrite: cfg
@@ -918,11 +956,12 @@ async function montarVideoJitsi(hostId, classId, opts = {}) {
       if (!esDocente && !obs && !_salaState.pinned && e.role === 'moderator' && e.id !== _salaState.local) { _salaState.pinned = true; _fijar(e.id); }
     });
     api.addListener('tileViewChanged', (e) => { _salaState.tile = !!e.enabled; });
-    api.addListener('videoMuteStatusChanged', (e) => _alCambiarVideo(e.muted));
+    api.addListener('videoMuteStatusChanged', (e) => _alCamaraCambio(e.muted));
     if (!esDocente && !obs) {
       _salaState.timer = setInterval(() => { if (_jitsiApi !== api) { clearInterval(_salaState.timer); return; } if (!_salaState.pinned) _buscarDocente(); }, 10000);
     }
     marcarPresenteUI(j);
+    if (currentRole === 'student') { _camIniciar(classId); setTimeout(_alVerificarCamara, 6000); }
     if (!j.observador) startHeartbeat(classId);
   } catch (e) { msg('⚠️', e.message); }
 }
@@ -1484,7 +1523,11 @@ function htmlChat(classId, puedeEscribir) {
    El profesor llama a todos (o a un alumno): liveClasses.llamado { id, at, uids[], por }. Al alumno le aparece un aviso a pantalla
    completa; al tocar "Estoy presente" se activan cámara y micrófono y queda un registro en pasesLista/{clase}__{llamado}__{uid}.
 ════════════════════════════════════════════════ */
-let _llamadoVisto = '', _camLlamadoHasta = 0, _camLlamadoTimer = null, _lp = null, _lpTileTimer = null;
+let _llamadoVisto = '', _lp = null, _lpTileTimer = null, _micTimer = null, _micPorLlamado = false, _vistaActiva = false, _vistaClave = '', _vistaPrev = { tile: false };
+const TXT_CAMARA = 'Mantén tu cámara encendida durante toda la clase. Es indispensable para el proceso de fiscalización de OS10 y mantenerla apagada puede ser causal de retiro del curso.';
+const CAM_INCIDENTE_SEG = 30;     // cámara apagada más de este tiempo cuenta como incidente
+const MIC_AUTO_MS = 90000;        // el micrófono abierto por una lista se apaga solo pasado este tiempo
+const AVANCE_TRAS_PRESENTE_MS = 3000;
 const LLAMADO_CAM_MS = 25000;   // la cámara del alumno vuelve a apagarse sola tras confirmar
 
 function _limpiarLista() {
@@ -1492,44 +1535,99 @@ function _limpiarLista() {
   _fiscMontado = false;
   if (currentRole === 'fiscalizador' && _teacherRTListener) { try { _teacherRTListener(); } catch (e) {} _teacherRTListener = null; }
   const ov = document.getElementById('llamadoOv'); if (ov) ov.remove();
-  if (_camLlamadoTimer) { clearTimeout(_camLlamadoTimer); _camLlamadoTimer = null; }
   if (_lpTileTimer) { clearTimeout(_lpTileTimer); _lpTileTimer = null; }
-  _camLlamadoHasta = 0; _llamadoVisto = '';
+  _llamadoVisto = ''; _vistaClave = ''; _vistaActiva = false;
+  if (_micTimer) { clearTimeout(_micTimer); _micTimer = null; }
+  const mb = document.getElementById('btnMicLlamado'); if (mb) mb.remove();
+  const cp = document.getElementById('llamadoCaption'); if (cp) cp.remove();
+  _micPorLlamado = false; _cam.off = false;
+}
+
+/* ── Vista "al frente" durante la lista uno por uno (todos los roles) ── */
+function _participantePorNombre(nombre) {
+  try {
+    const n = _norm(nombre), ps = _jitsiApi.getParticipantsInfo() || [];
+    let p = ps.find(x => _norm(x.displayName) === n);
+    if (!p) { const toks = n.split(' ').filter(Boolean); p = ps.find(x => { const d = _norm(x.displayName); return toks.length && toks.every(t => d.includes(t)); }); }
+    return p ? p.participantId : null;
+  } catch (e) { return null; }
+}
+function _leyendaLlamado(txt) {
+  let c = document.getElementById('llamadoCaption');
+  if (!txt) { if (c) c.remove(); return; }
+  if (!c) { c = document.createElement('div'); c.id = 'llamadoCaption'; document.body.appendChild(c); }
+  c.innerHTML = txt;
+}
+function _aplicarVistaLlamado(ll) {
+  if (!_jitsiApi) return;
+  const enCurso = !!(ll && ll.modo === 'secuencial' && ll.estado === 'curso' && ll.actual);
+  const clave = enCurso ? `${ll.id}:${ll.turno || 0}` : (_vistaActiva ? 'fin' : '');
+  if (clave === _vistaClave) return;
+  _vistaClave = clave;
+  if (enCurso) {
+    if (!_vistaActiva) { _vistaPrev = { tile: !!_salaState.tile }; _vistaActiva = true; }
+    const yo = ll.actual.uid === currentUser.uid;
+    const pinear = () => { const id = yo ? _salaState.local : _participantePorNombre(ll.actual.nombre); if (id) _fijar(id); return !!id; };
+    if (_salaState.tile) { try { _jitsiApi.executeCommand('toggleTileView'); } catch (e) {} setTimeout(pinear, 500); }
+    else if (!pinear()) setTimeout(pinear, 1500);
+    _leyendaLlamado(`✋ Pasando lista: <strong>${escHtml(ll.actual.nombre)}</strong> <span style="opacity:.75">(${(ll.idx || 0) + 1} de ${(ll.orden || []).length})</span>`);
+  } else if (_vistaActiva) {   // fin de la lista: cada uno vuelve a su vista de siempre
+    _vistaActiva = false; _leyendaLlamado(null);
+    if (currentRole === 'student') { _salaState.pinned = false; _buscarDocente(); }
+    else if (_vistaPrev.tile) { try { if (!_salaState.tile) _jitsiApi.executeCommand('toggleTileView'); } catch (e) {} }
+    else if (currentRole === 'teacher' || currentRole === 'admin') _fijarYo();
+  }
 }
 
 /* ── Alumno ── */
-function procesarLlamado(classId, ll) {
-  if (currentRole !== 'student' || !ll || !ll.id || ll.id === _llamadoVisto) return;
-  _llamadoVisto = ll.id;
-  const at = ll.at && ll.at.toMillis ? ll.at.toMillis() : Date.now();
-  if (Date.now() - at > 3 * 60000) return;                                         // llamados viejos no se muestran
-  if (Array.isArray(ll.uids) && ll.uids.length && !ll.uids.includes(currentUser.uid)) return;   // llamado a otro alumno
+function _micLlamadoOff() {
+  if (_micTimer) { clearTimeout(_micTimer); _micTimer = null; }
+  const mb = document.getElementById('btnMicLlamado'); if (mb) mb.remove();
+  if (!_micPorLlamado) return; _micPorLlamado = false;
+  (async () => { try { if (_jitsiApi && !(await _jitsiApi.isAudioMuted())) _jitsiApi.executeCommand('toggleAudio'); } catch (e) {} })();
+}
+function _mostrarAvisoLlamado(classId, llamadoId, titulo, texto) {
   const ov = document.getElementById('llamadoOv'); if (ov) ov.remove();
   const d = document.createElement('div'); d.className = 'llamado-ov'; d.id = 'llamadoOv';
-  d.innerHTML = `<div class="box"><h2>✋ Pasando lista</h2><p>El profesor está pasando lista.<br>Toque el botón para <strong>activar su cámara y micrófono</strong> y quedar presente.</p><button id="llamadoBtn">✅ Estoy presente</button></div>`;
+  d.innerHTML = `<div class="box"><h2>${titulo}</h2><p>${texto}</p><button id="llamadoBtn">✅ Estoy presente</button></div>`;
   document.body.appendChild(d);
-  document.getElementById('llamadoBtn').onclick = () => responderLlamado(classId, ll.id);
+  document.getElementById('llamadoBtn').onclick = () => responderLlamado(classId, llamadoId);
+}
+function procesarLlamado(classId, ll) {
+  if (!ll || !ll.id) return;
+  _aplicarVistaLlamado(ll);                                   // todos los roles: al frente / vuelta a la vista normal
+  if (currentRole !== 'student') return;
+  const sec = ll.modo === 'secuencial';
+  const clave = sec ? `${ll.id}:${ll.turno || 0}:${ll.estado || ''}` : ll.id;
+  if (clave === _llamadoVisto) return;
+  _llamadoVisto = clave;
+  const ref = sec ? ll.turnoAt : ll.at, at = ref && ref.toMillis ? ref.toMillis() : Date.now();
+  if (sec) {
+    const miTurno = ll.estado === 'curso' && ll.actual && ll.actual.uid === currentUser.uid;
+    if (!miTurno) { const ov = document.getElementById('llamadoOv'); if (ov) ov.remove(); _micLlamadoOff(); return; }   // terminó mi turno o la lista
+    if (Date.now() - at > 3 * 60000) return;
+    _mostrarAvisoLlamado(classId, ll.id, '✋ Es su turno', 'El profesor lo está llamando.<br>Toque el botón para <strong>confirmar su presencia</strong> y activar su micrófono.');
+    return;
+  }
+  if (Date.now() - at > 3 * 60000) return;                                          // llamados viejos no se muestran
+  if (Array.isArray(ll.uids) && ll.uids.length && !ll.uids.includes(currentUser.uid)) return;   // llamado a otro alumno
+  _mostrarAvisoLlamado(classId, ll.id, '✋ Pasando lista', 'El profesor está pasando lista.<br>Toque el botón para <strong>confirmar su presencia</strong> y activar su micrófono.');
 }
 async function responderLlamado(classId, llamadoId) {
   const btn = document.getElementById('llamadoBtn'); if (btn) { btn.disabled = true; btn.textContent = 'Registrando...'; }
-  let cam = false, mic = false, micEstabaApagado = false;
+  let cam = false, mic = false;
   if (_jitsiApi) {
     try {
-      _camLlamadoHasta = Date.now() + LLAMADO_CAM_MS + 5000;      // permite que la cámara quede encendida mientras dura la lista
-      micEstabaApagado = await _jitsiApi.isAudioMuted();
-      if (micEstabaApagado) _jitsiApi.executeCommand('toggleAudio');
-      if (await _jitsiApi.isVideoMuted()) _jitsiApi.executeCommand('toggleVideo');
-      await new Promise(r => setTimeout(r, 1800));
+      if (await _jitsiApi.isAudioMuted()) _jitsiApi.executeCommand('toggleAudio');
+      if (await _jitsiApi.isVideoMuted()) _jitsiApi.executeCommand('toggleVideo');   // la cámara debe estar encendida
+      await new Promise(r => setTimeout(r, 1200));
       mic = !(await _jitsiApi.isAudioMuted()); cam = !(await _jitsiApi.isVideoMuted());
     } catch (e) { console.warn('llamado', e.message); }
-    if (_camLlamadoTimer) clearTimeout(_camLlamadoTimer);
-    _camLlamadoTimer = setTimeout(async () => {                   // vuelve al estado normal: cámara apagada y micrófono como estaba
-      _camLlamadoHasta = 0;
-      try {
-        if (!(await _jitsiApi.isVideoMuted())) _jitsiApi.executeCommand('toggleVideo');
-        if (micEstabaApagado && !(await _jitsiApi.isAudioMuted())) _jitsiApi.executeCommand('toggleAudio');
-      } catch (e) {}
-    }, LLAMADO_CAM_MS);
+    if (mic) {   // botón para silenciarse tras confirmar; se apaga solo pasado un tiempo, o al terminar su turno
+      _micPorLlamado = true;
+      if (!document.getElementById('btnMicLlamado')) { const b = document.createElement('button'); b.id = 'btnMicLlamado'; b.textContent = '🔇 Silenciar mi micrófono'; b.onclick = _micLlamadoOff; document.body.appendChild(b); }
+      if (_micTimer) clearTimeout(_micTimer); _micTimer = setTimeout(_micLlamadoOff, MIC_AUTO_MS);
+    }
   }
   try {
     const me = (await db.collection('users').doc(currentUser.uid).get()).data() || {};
@@ -1537,7 +1635,7 @@ async function responderLlamado(classId, llamadoId) {
       classId, llamadoId, uid: currentUser.uid, nombre: me.name || currentUser.displayName || '', rut: me.rut || '',
       camara: cam, microfono: mic, at: firebase.firestore.FieldValue.serverTimestamp() });
     const ov = document.getElementById('llamadoOv');
-    if (ov) { ov.querySelector('.box').innerHTML = `<h2>✅ Presente</h2><p>Quedó registrado.${cam ? '' : '<br><small>Su cámara no se activó: si el profesor lo pide, actívela con el botón de la cámara.</small>'}</p>`; setTimeout(() => ov.remove(), 2500); }
+    if (ov) { ov.querySelector('.box').innerHTML = `<h2>✅ Presente</h2><p>Quedó registrado.${cam ? '' : '<br><small>Su cámara no está encendida: actívela, es obligatoria durante la clase.</small>'}</p>`; setTimeout(() => ov.remove(), 2500); }
   } catch (e) { toast('❌ No se pudo registrar: ' + e.message, 'error', 7000); const ov = document.getElementById('llamadoOv'); if (ov) ov.remove(); }
 }
 
@@ -1546,7 +1644,7 @@ function cargarAlumnosRT(classId) {
   const cont = document.getElementById('teacherAlumnosRT');
   if (!cont) return;
   if (_teacherRTListener) { _teacherRTListener(); _teacherRTListener = null; }
-  _lp = { classId, courseName: '', roster: [], att: [], pases: new Map(), llamadoId: '', llamadoUids: [], sala: new Set(), salaOk: false, listo: false, fisc: [], fiscVistos: new Set() };
+  _lp = { classId, courseName: '', roster: [], att: [], pases: new Map(), llamadoId: '', llamadoUids: [], sala: new Set(), salaOk: false, listo: false, fisc: [], fiscVistos: new Set(), llamado: null, cam: new Map(), filas: [], enSala: new Set(), autoKey: '' };
   const unsubs = [];
   const cargarRoster = async () => {
     if (!_lp || !_lp.courseName) return;
@@ -1565,7 +1663,12 @@ function cargarAlumnosRT(classId) {
     const c = d.data() || {};
     if (c.courseName && c.courseName !== _lp.courseName) { _lp.courseName = c.courseName; cargarRoster(); }
     const ll = c.llamado;
-    if (ll && ll.id !== _lp.llamadoId) { _lp.llamadoId = ll.id; _lp.llamadoUids = Array.isArray(ll.uids) ? ll.uids : []; _lp.pases = new Map(); pintarListaProfe(); }
+    _lp.llamado = ll || null;
+    if (ll && ll.id !== _lp.llamadoId) { _lp.llamadoId = ll.id; _lp.llamadoUids = Array.isArray(ll.uids) ? ll.uids : []; _lp.pases = new Map(); }
+    _aplicarVistaLlamado(ll); pintarListaProfe();
+  }, () => {}));
+  unsubs.push(db.collection('camaraEventos').where('classId', '==', classId).onSnapshot(snap => {
+    const m = new Map(); snap.docs.forEach(d => { const x = d.data(); m.set(x.uid, x); }); _lp.cam = m; pintarListaProfe();
   }, () => {}));
   unsubs.push(db.collection('attendance').where('classId', '==', classId).where('date', '==', todayStr()).onSnapshot(snap => {
     if (!document.getElementById('teacherAlumnosRT')) { if (_teacherRTListener) { _teacherRTListener(); _teacherRTListener = null; } return; }
@@ -1573,6 +1676,11 @@ function cargarAlumnosRT(classId) {
   }, err => { const c2 = document.getElementById('teacherAlumnosRT'); if (c2) c2.innerHTML = `<p style="color:var(--danger);font-size:12px">${escHtml(err.message)}</p>`; }));
   unsubs.push(db.collection('pasesLista').where('classId', '==', classId).onSnapshot(snap => {
     const m = new Map(); snap.docs.forEach(d => { const x = d.data(); if (x.llamadoId === _lp.llamadoId) m.set(x.uid, x); }); _lp.pases = m; pintarListaProfe();
+    const L = _lp.llamado;   // lista uno por uno: tras confirmar, pasa solo al siguiente (lo dirige quien la inició)
+    if (L && L.modo === 'secuencial' && L.estado === 'curso' && L.por === currentUser.uid && L.actual && m.has(L.actual.uid)) {
+      const key = `${L.id}:${L.turno || 0}`;
+      if (_lp.autoKey !== key) { _lp.autoKey = key; setTimeout(() => { const l2 = _lp && _lp.llamado; if (l2 && l2.id === L.id && (l2.turno || 0) === (L.turno || 0) && l2.estado === 'curso') siguienteTurno(); }, AVANCE_TRAS_PRESENTE_MS); }
+    }
   }, () => {}));
   if (currentRole !== 'fiscalizador') {   // el profesor/admin ve las solicitudes de los fiscalizadores
     unsubs.push(db.collection('solicitudesFisc').where('classId', '==', classId).onSnapshot(snap => {
@@ -1590,6 +1698,7 @@ function pintarListaProfe() {
   _lp.roster.forEach(u => filas.set(u.uid, { uid: u.uid, nombre: u.name || u.displayName || u.email || '—', visto: u.lastSeen && u.lastSeen.toDate ? u.lastSeen.toDate().getTime() : 0, enClase: u.lastClassId === _lp.classId }));
   porUid.forEach((a, k) => { if (!filas.has(k)) filas.set(k, { uid: k, nombre: a.userName || '—', visto: 0, enClase: false }); });
   const lista = [...filas.values()].sort((x, y) => x.nombre.localeCompare(y.nombre));
+  _lp.filas = lista;
   const esF = currentRole === 'fiscalizador';
   const llamMs = Number(_lp.llamadoId) || 0, ms = t => (t && t.toMillis ? t.toMillis() : 0);
   const solicHtml = esF ? '' : (_lp.fisc || []).map(x => {
@@ -1599,26 +1708,46 @@ function pintarListaProfe() {
   }).join('');
   const accionesF = esF
     ? '<button class="pri" onclick="solicitarListaProfe()">🙋 Pedir al profesor que pase lista</button>'
-    : '<button class="pri" onclick="iniciarLlamado()">✋ Pasar lista (todos)</button><button onclick="silenciarTodos()" title="Silencia los micrófonos de todos">🔇 Silenciar a todos</button>';
-  if (!lista.length) { cont.innerHTML = solicHtml + '<div class="empty-state" style="padding:14px"><p style="font-size:12px">' + (_lp.listo ? 'Aún no hay alumnos matriculados ni conectados.' : 'Cargando...') + '</p></div>' + (_lp.listo ? '<div class="lp-acciones">' + accionesF + '</div>' : ''); return; }
+    : '<button class="pri" onclick="iniciarLlamado()">✋ Pasar lista (todos)</button><button class="pri" onclick="iniciarListaSecuencial()" title="Uno por uno, por orden alfabético de primer apellido">🎯 Lista uno por uno</button><button onclick="silenciarTodos()" title="Silencia los micrófonos de todos">🔇 Silenciar a todos</button>';
+  const L = _lp.llamado; let seqHtml = '';
+  if (L && L.modo === 'secuencial' && Array.isArray(L.orden)) {
+    if (L.estado === 'curso' && L.actual) {
+      const resp = _lp.pases.has(L.actual.uid);
+      seqHtml = `<div class="lp-seq"><div>🎯 Pasando lista <strong>${(L.idx || 0) + 1} de ${L.orden.length}</strong></div><div class="lp-seq-nom">${escHtml(L.actual.nombre)}</div><div class="lp-seq-est">${resp ? '✅ Presente — pasa al siguiente en unos segundos' : '⏳ Esperando su respuesta...'}</div>${esF ? '' : '<div class="lp-acciones"><button class="pri" onclick="siguienteTurno()">⏭ Siguiente</button><button onclick="reintentarTurno()" title="Vuelve a mostrarle el aviso al mismo alumno">🔁 Llamar de nuevo</button><button onclick="terminarListaSecuencial()">⏹ Terminar</button></div>'}</div>`;
+    } else if (L.estado === 'cerrado') {
+      const sin = L.orden.filter(o => !_lp.pases.has(o.uid)), pres = L.orden.length - sin.length;
+      seqHtml = `<div class="lp-seq fin"><div>🎯 Lista terminada: ✅ <strong>${pres}</strong> presentes${sin.length ? ` · ⚠️ <strong>${sin.length}</strong> sin responder` : ''}</div>${sin.length ? `<div class="lp-seq-sin">${sin.map(o => escHtml(o.nombre)).join(' · ')}</div>` : ''}${(!esF && sin.length) ? '<div class="lp-acciones"><button class="pri" onclick="llamarSinRespuesta()">🔁 Llamar a los que no respondieron</button></div>' : ''}</div>`;
+    }
+  }
+  if (!lista.length) { cont.innerHTML = solicHtml + seqHtml + '<div class="empty-state" style="padding:14px"><p style="font-size:12px">' + (_lp.listo ? 'Aún no hay alumnos matriculados ni conectados.' : 'Cargando...') + '</p></div>' + (_lp.listo ? '<div class="lp-acciones">' + accionesF + '</div>' : ''); return; }
 
   const enSalaF = f => _lp.salaOk ? _lp.sala.has(_norm(f.nombre)) : (f.enClase && f.visto && ahora - f.visto < 420000);
   const asistio = lista.filter(f => porUid.has(f.uid)).length;
-  const llamados = _lp.llamadoUids.length ? lista.filter(f => _lp.llamadoUids.includes(f.uid)) : lista;
+  _lp.enSala = new Set(lista.filter(enSalaF).map(f => f.uid));
+  const ordenUids = L && L.modo === 'secuencial' && Array.isArray(L.orden) ? L.orden.map(o => o.uid) : null;
+  const llamados = ordenUids ? lista.filter(f => ordenUids.includes(f.uid)) : (_lp.llamadoUids.length ? lista.filter(f => _lp.llamadoUids.includes(f.uid)) : lista);
+  const camOff = lista.filter(f => { const c = _lp.cam && _lp.cam.get(f.uid); return c && c.camOn === false; }).length;
   const presentes = _lp.llamadoId ? llamados.filter(f => _lp.pases.has(f.uid)).length : 0;
   const nSala = lista.filter(enSalaF).length;
   cont.innerHTML = `
     ${solicHtml}
-    <div class="lp-resumen">Asistieron hoy: <strong>${asistio}</strong>/${lista.length} · En sala: <strong>${nSala}</strong>${_lp.llamadoId ? ` · ✋ Presentes: <strong>${presentes}</strong>/${llamados.length}` : ''}</div>
+    ${seqHtml}
+    <div class="lp-resumen">Asistieron hoy: <strong>${asistio}</strong>/${lista.length} · En sala: <strong>${nSala}</strong>${_lp.llamadoId ? ` · ✋ Presentes: <strong>${presentes}</strong>/${llamados.length}` : ''}${camOff ? ` · <span class="lp-cam rojo">📷 cámara apagada: ${camOff}</span>` : ''}</div>
     <div class="lp-acciones">${accionesF}</div>
     <div class="lp-lista">${lista.map(f => {
       const a = porUid.get(f.uid), ps = _lp.pases.get(f.uid), enSala = enSalaF(f);
       const dot = enSala ? 'lp-on' : (a ? 'lp-warn' : 'lp-off');
       const tit = enSala ? 'En la sala ahora' : a ? 'Ya ingresó hoy, no está en la sala' : 'Aún no ingresa';
-      const tags = [enSala ? '📹' : '', ps ? `✅${ps.camara ? '🎥' : ''}${ps.microfono ? '🎤' : ''}` : ''].filter(Boolean).join(' ');
-      return `<div class="lp-row"><span class="lp-dot ${dot}" title="${tit}">●</span><span class="lp-name" title="${escHtml(f.nombre)} — ${tit}">${escHtml(f.nombre)}</span><span class="lp-tags">${tags}</span>${esF ? '' : `<button class="lp-b" title="Pedirle presente con cámara y micrófono" onclick="iniciarLlamado('${escHtml(f.uid)}')">✋</button>`}</div>`;
+      const cm = _lp.cam && _lp.cam.get(f.uid); let camTag = '';
+      if (cm) {
+        if (cm.camOn === false) { const seg = cm.apagadaDesde ? Math.round((ahora - cm.apagadaDesde) / 1000) : 0; camTag = `<span class="lp-cam ${seg >= CAM_INCIDENTE_SEG ? 'rojo' : 'ambar'}" title="Cámara apagada desde hace ${seg} s">📷✖</span>`; }
+        else if (cm.incidentes > 0) camTag = `<span class="lp-cam ambar" title="Apagó la cámara ${cm.incidentes} vez(veces); ${Math.round((cm.segundosApagada || 0) / 6) / 10} min en total">📷⚠${cm.incidentes}</span>`;
+      }
+      const tags = [enSala ? '📹' : '', camTag, ps ? `✅${ps.camara ? '🎥' : ''}${ps.microfono ? '🎤' : ''}` : ''].filter(Boolean).join(' ');
+      const actual = L && L.modo === 'secuencial' && L.estado === 'curso' && L.actual && L.actual.uid === f.uid;
+      return `<div class="lp-row${actual ? ' lp-actual' : ''}"><span class="lp-dot ${dot}" title="${tit}">●</span><span class="lp-name" title="${escHtml(f.nombre)} — ${tit}">${escHtml(f.nombre)}</span><span class="lp-tags">${tags}</span>${esF ? '' : `<button class="lp-b" title="Pedirle presente con cámara y micrófono" onclick="iniciarLlamado('${escHtml(f.uid)}')">✋</button>`}</div>`;
     }).join('')}</div>
-    <div class="lp-resumen" style="margin-top:6px">● verde: en la sala · ámbar: ya ingresó hoy · gris: no ha ingresado · 📹 en la sala</div>`;
+    <div class="lp-resumen" style="margin-top:6px">● verde: en la sala · ámbar: ya ingresó hoy · gris: no ha ingresado · 📹 en la sala · 📷✖ cámara apagada</div>`;
 }
 /* ── Fiscalizador: pedir acceso al profesor antes de entrar, y pedirle que pase lista ── */
 let _fiscPuertaUnsub = null, _fiscMontado = false, _fiscUltListaPedida = 0;
@@ -1663,11 +1792,55 @@ async function resolverSolicitudFisc(id, ok) {
     toast(ok ? '✅ Ingreso autorizado.' : 'Solicitud rechazada.', ok ? 'success' : 'info', 4000);
   } catch (e) { toast('❌ ' + e.message, 'error', 7000); }
 }
+/* ── Lista uno por uno: cada alumno pasa "al frente" hasta confirmar; el profesor controla el ritmo ── */
+function _claveApellido(nombre) {   // "Nombre1 [Nombre2] Apellido1 Apellido2" → ordena por primer apellido (maneja "de la", "del", "san"...)
+  const t = _norm(nombre).split(' ').filter(Boolean), part = new Set(['de', 'del', 'la', 'las', 'los', 'san', 'santa', 'y']);
+  if (t.length <= 1) return t.join(' ');
+  let i = t.length >= 3 ? t.length - 2 : t.length - 1;
+  while (i > 1 && part.has(t[i - 1])) i--;
+  return t.slice(i).join(' ') + '|' + t.slice(0, i).join(' ');
+}
+async function _escribirLlamado(l) {
+  await db.collection('liveClasses').doc(_lp.classId).update({ llamado: { ...l, turnoAt: firebase.firestore.FieldValue.serverTimestamp() }, updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
+}
+async function iniciarListaSecuencial(soloUids) {
+  if (!_lp) return;
+  let cand = (_lp.filas || []).filter(f => Array.isArray(soloUids) ? soloUids.includes(f.uid) : _lp.enSala.has(f.uid));
+  if (!cand.length && !Array.isArray(soloUids)) cand = (_lp.filas || []).filter(f => _lp.att.some(a => a.userId === f.uid));
+  if (!cand.length) return toast('No hay alumnos en la sala para pasar lista.', 'warning');
+  cand.sort((a, b) => _claveApellido(a.nombre).localeCompare(_claveApellido(b.nombre), 'es'));
+  if (!confirm(`¿Pasar lista uno por uno a ${cand.length} alumno(s), por orden alfabético de primer apellido?\n\nCada uno aparecerá "al frente" hasta que confirme; tú decides cuándo pasar al siguiente.`)) return;
+  const orden = cand.map(f => ({ uid: f.uid, nombre: f.nombre }));
+  try {
+    await _escribirLlamado({ id: String(Date.now()), at: firebase.firestore.FieldValue.serverTimestamp(), modo: 'secuencial', estado: 'curso', orden, idx: 0, turno: 1, actual: orden[0], uids: [], por: currentUser.uid });
+    toast('🎯 Lista iniciada.', 'success', 3000);
+  } catch (e) { toast('❌ ' + e.message, 'error', 6000); }
+}
+async function siguienteTurno() {
+  const l = _lp && _lp.llamado; if (!l || l.modo !== 'secuencial' || l.estado !== 'curso') return;
+  const idx = (l.idx || 0) + 1;
+  try {
+    if (idx >= l.orden.length) return await _escribirLlamado({ ...l, estado: 'cerrado' });
+    await _escribirLlamado({ ...l, idx, actual: l.orden[idx], turno: (l.turno || 0) + 1 });
+  } catch (e) { toast('❌ ' + e.message, 'error', 6000); }
+}
+async function reintentarTurno() {
+  const l = _lp && _lp.llamado; if (!l || l.modo !== 'secuencial' || l.estado !== 'curso') return;
+  try { await _escribirLlamado({ ...l, turno: (l.turno || 0) + 1 }); toast('🔁 Aviso enviado de nuevo.', 'success', 2500); } catch (e) { toast('❌ ' + e.message, 'error', 6000); }
+}
+async function terminarListaSecuencial() {
+  const l = _lp && _lp.llamado; if (!l || l.modo !== 'secuencial' || l.estado !== 'curso') return;
+  try { await _escribirLlamado({ ...l, estado: 'cerrado' }); } catch (e) { toast('❌ ' + e.message, 'error', 6000); }
+}
+function llamarSinRespuesta() {
+  const l = _lp && _lp.llamado; if (!l || l.modo !== 'secuencial') return;
+  iniciarListaSecuencial(l.orden.filter(o => !_lp.pases.has(o.uid)).map(o => o.uid));
+}
 async function iniciarLlamado(uid) {
   if (!_lp) return;
   if (!uid && !confirm('¿Pasar lista a TODOS? Les aparecerá un aviso para confirmar presencia y activar cámara y micrófono.')) return;
   try {
-    await db.collection('liveClasses').doc(_lp.classId).update({ llamado: { id: String(Date.now()), at: firebase.firestore.FieldValue.serverTimestamp(), uids: uid ? [uid] : [], por: currentUser.uid }, updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
+    await db.collection('liveClasses').doc(_lp.classId).update({ llamado: { id: String(Date.now()), at: firebase.firestore.FieldValue.serverTimestamp(), uids: uid ? [uid] : [], por: currentUser.uid, modo: uid ? 'uno' : 'todos' }, updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
     toast(uid ? '✋ Aviso enviado al alumno.' : '✋ Lista iniciada: los alumnos están confirmando.', 'success', 4000);
     if (!uid) {   // el profesor ve la cuadrícula mientras dura la lista y luego vuelve a verse a sí mismo
       try { if (_jitsiApi && _salaState.tile !== true) _jitsiApi.executeCommand('toggleTileView'); } catch (e) {}
@@ -2430,6 +2603,7 @@ async function renderClassRoom(mc, params={}) {
     </div>
     <div id="ramoPanel">${ramoPanelHtml(cls)}</div>
     ${cajaAsistencia}
+    ${(!esFisc && salaOk && activa) ? `<div id="camAviso" class="cam-aviso"><span class="ic">📷</span><span>${escHtml(TXT_CAMARA)}</span></div>` : ''}
     <div class="sala-layout">
       <div class="sala-main">
         <div class="card" style="padding:0;overflow:hidden;margin-bottom:0">
